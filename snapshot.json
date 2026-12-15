@@ -1,19 +1,14 @@
 {
   "schemaVersion": 2,
-  "asOf": "2026-12-08",
-  "asOfLabel": "Dec 8, 2026",
-  "generatedAt": "2026-12-08T00:00:00Z",
+  "asOf": "2026-12-15",
+  "asOfLabel": "Dec 15, 2026",
+  "generatedAt": "2026-12-15T00:00:00Z",
   "horizonYears": 4,
   "cadenceLabel": "Updated weekly",
   "composite": {
     "score": 65.62,
     "probability": 0.2069,
     "history": [
-      {
-        "date": "2024-12-10",
-        "score": 64.47,
-        "probability": 0.1961
-      },
       {
         "date": "2024-12-17",
         "score": 61.94,
@@ -528,6 +523,11 @@
         "date": "2026-12-08",
         "score": 65.62,
         "probability": 0.2069
+      },
+      {
+        "date": "2026-12-15",
+        "score": 65.62,
+        "probability": 0.2069
       }
     ]
   },
@@ -537,15 +537,11 @@
       "oneYearMean": 77,
       "fiveYearMean": 74,
       "method": "live",
-      "asOf": "2026-12-08",
+      "asOf": "2026-12-15",
       "sourceURL": "https://voteview.com/data",
       "sourceLabel": "Voteview DW-NOMINATE (Lewis et al.)",
       "events": [],
       "history": [
-        {
-          "date": "2024-12-10",
-          "value": 78.6
-        },
         {
           "date": "2024-12-17",
           "value": 78.6
@@ -957,6 +953,10 @@
         {
           "date": "2026-12-08",
           "value": 78.6
+        },
+        {
+          "date": "2026-12-15",
+          "value": 78.6
         }
       ]
     },
@@ -970,10 +970,6 @@
       "sourceLabel": "Gallup",
       "events": [],
       "history": [
-        {
-          "date": "2024-12-10",
-          "value": 72.3
-        },
         {
           "date": "2024-12-17",
           "value": 72.4
@@ -1385,23 +1381,23 @@
         {
           "date": "2026-12-08",
           "value": 78.0
+        },
+        {
+          "date": "2026-12-15",
+          "value": 78.0
         }
       ]
     },
     "violence": {
       "currentValue": 35.4,
-      "oneYearMean": 37.5,
-      "fiveYearMean": 39.1,
-      "method": "live",
-      "asOf": "2026-12-08",
+      "oneYearMean": 37.4,
+      "fiveYearMean": 39.0,
+      "method": "stale",
+      "asOf": "2026-12-15",
       "sourceURL": "https://www.gdeltproject.org/",
       "sourceLabel": "GDELT",
       "events": [],
       "history": [
-        {
-          "date": "2024-12-10",
-          "value": 43.1
-        },
         {
           "date": "2024-12-17",
           "value": 30.6
@@ -1813,23 +1809,23 @@
         {
           "date": "2026-12-08",
           "value": 35.4
+        },
+        {
+          "date": "2026-12-15",
+          "value": 35.4
         }
       ]
     },
     "economy": {
       "currentValue": 57.2,
-      "oneYearMean": 52.1,
+      "oneYearMean": 52.2,
       "fiveYearMean": 52.6,
       "method": "live",
-      "asOf": "2026-12-08",
+      "asOf": "2026-12-15",
       "sourceURL": "https://fred.stlouisfed.org/",
       "sourceLabel": "FRED (St. Louis Fed), incl. World Bank Gini",
       "events": [],
       "history": [
-        {
-          "date": "2024-12-10",
-          "value": 53.5
-        },
         {
           "date": "2024-12-17",
           "value": 53.1
@@ -2241,6 +2237,10 @@
         {
           "date": "2026-12-08",
           "value": 57.2
+        },
+        {
+          "date": "2026-12-15",
+          "value": 57.2
         }
       ]
     },
@@ -2254,10 +2254,6 @@
       "sourceLabel": "Pew Research",
       "events": [],
       "history": [
-        {
-          "date": "2024-12-10",
-          "value": 77.8
-        },
         {
           "date": "2024-12-17",
           "value": 77.8
@@ -2669,6 +2665,10 @@
         {
           "date": "2026-12-08",
           "value": 82.0
+        },
+        {
+          "date": "2026-12-15",
+          "value": 82.0
         }
       ]
     },
@@ -2682,10 +2682,6 @@
       "sourceLabel": "ADL / SPLC",
       "events": [],
       "history": [
-        {
-          "date": "2024-12-10",
-          "value": 55.8
-        },
         {
           "date": "2024-12-17",
           "value": 55.8
@@ -3096,6 +3092,10 @@
         },
         {
           "date": "2026-12-08",
+          "value": 60.0
+        },
+        {
+          "date": "2026-12-15",
           "value": 60.0
         }
       ]
