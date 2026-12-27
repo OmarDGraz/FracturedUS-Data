@@ -22,26 +22,36 @@ concurrency:
 
 jobs:
   update:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
         with:
           python-version: "3.11"
 
+      - name: Check GDELT handling without credentials
+        run: python3 -m unittest -q test_gdelt
+
       - name: Generate snapshot
         env:
-          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}   # the only secret needed; GDELT is keyless
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
+          BACKFILL: ${{ inputs.backfill }}
         run: |
-          if [ "${{ inputs.backfill }}" = "true" ]; then
+          if [ "$BACKFILL" = "true" ]; then
             python3 generate_snapshot.py --backfill --out snapshot.json
           else
             python3 generate_snapshot.py --out snapshot.json
           fi
 
       - name: Commit if changed
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           git config user.name  "fractured-bot"
           git config user.email "noreply@github.com"
           if git diff --quiet -- snapshot.json; then
@@ -49,18 +59,11 @@ jobs:
           else
             git add snapshot.json
             git commit -m "data: refresh snapshot $(date -u +%Y-%m-%d)"
-            git push
+            # Scope Git credentials to this push. The checkout has no stored token.
+            git -c 'credential.https://github.com.helper=!gh auth git-credential' push origin HEAD:main
           fi
 
-      # The generator's output has to reach the endpoint the CURRENT app reads.
-      # Nothing did that: R2 was never written to by this job, the Function fell
-      # through to a static copy that was hand-placed once, and when that aged
-      # past the 21-day rule the endpoint served 503 for a week with no signal.
-      # Uses the S3 endpoint, not `wrangler r2 object put --remote`. Wrangler's
-      # remote path calls /accounts/*/r2/buckets/*/objects/*, which needs the
-      # account-wide "Workers R2 Storage: Edit" permission — a bucket-scoped R2
-      # token 403s there. The bucket-scoped token IS valid for S3, which keeps
-      # this job's credentials confined to the one bucket it writes.
+      # Publish the archive first, then update the live feed.
       - name: Publish to R2
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
