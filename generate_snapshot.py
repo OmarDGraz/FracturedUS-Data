@@ -190,7 +190,12 @@ def gdelt_retry_after(error):
 
 
 def gdelt_days(data, start, end):
-    """One volume percentage per complete UTC day, start inclusive and end exclusive."""
+    """Recent daily percentages from the requested UTC window.
+
+    DOC 2.0 can omit days from an otherwise current timeline. Require both
+    boundary days and at least 80% coverage so an abbreviated response cannot
+    be mistaken for a complete 90-day reading.
+    """
     timeline = data.get("timeline") if isinstance(data, dict) else None
     if not isinstance(timeline, list) or len(timeline) != 1:
         raise ValueError("expected one GDELT timeline")
@@ -209,8 +214,9 @@ def gdelt_days(data, start, end):
             raise ValueError(f"invalid GDELT percentage on {date}")
         days[date] = value
     expected = (end - start).days
-    if len(days) != expected:
-        raise ValueError(f"incomplete GDELT response: {len(days)} of {expected} days")
+    minimum = (expected * 4 + 4) // 5  # ceil(80% of the requested days)
+    if len(days) < minimum or start not in days or end - dt.timedelta(days=1) not in days:
+        raise ValueError(f"insufficient GDELT coverage: {len(days)} of {expected} days")
     return sorted(days.items())
 
 
@@ -266,7 +272,7 @@ def violence_value(gcfg, mock, end_date, fallback=None):
         if not vals:
             raise ValueError("empty GDELT series")
         intensity = sum(vals) / len(vals)
-        print(f"  GDELT avg intensity over {len(vals)}d = {intensity:.4f} "
+        print(f"  GDELT avg intensity over {len(vals)}/{gcfg['windowDays']}d = {intensity:.4f} "
               f"({series[0][0]} through {series[-1][0]})")
         return normalize(intensity, lo, hi), True
     except Exception as e:
@@ -540,10 +546,14 @@ def build_snapshot(config, curated, prior, args):
         else:  # gdelt
             meta = {"asOf": end_date.isoformat(), "sourceURL": config["gdelt"]["sourceURL"],
                     "sourceLabel": config["gdelt"]["sourceLabel"], "events": []}
-        if fid == "violence" and not observed[fid]:
-            # The history records this week's publication, but a carried
-            # observation keeps its original source date across repeated outages.
-            meta["asOf"] = prior_factors[fid]["asOf"]
+        if fid == "violence":
+            if observed[fid] and not mock:
+                # The current UTC day is excluded from the complete-day average.
+                meta["asOf"] = (end_date - dt.timedelta(days=1)).isoformat()
+            elif not observed[fid]:
+                # The history records this week's publication, but a carried
+                # observation keeps its original source date across outages.
+                meta["asOf"] = prior_factors[fid]["asOf"]
         hist = factor_hist[fid]
         vals = [p["value"] for p in hist]
         # For a curated factor the published means come from the source. Taking

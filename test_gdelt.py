@@ -58,6 +58,16 @@ class GdeltTests(unittest.TestCase):
         self.get.return_value = timeline(daily() + [point(END, 20.0)])
         self.assertEqual(self.read(), (40.0, True))
 
+    def test_accepts_current_timeline_with_80_percent_coverage(self):
+        # A live DOC 2.0 probe returned 73 points including the trailing
+        # incomplete day: 72 of 90 complete days, with both boundaries present.
+        rows = [p for i, p in enumerate(daily()) if i % 5 != 3]
+        self.assertEqual(len(rows), 72)
+        self.get.return_value = timeline(rows + [point(END, 20.0)])
+        with redirect_stdout(StringIO()) as log:
+            self.assertEqual(self.read(), (40.0, True))
+        self.assertIn("72/90d", log.getvalue())
+
     def test_recovers_from_transient_failure(self):
         for exc in (HTTPError(self.gdelt["endpoint"], 429, "Too Many Requests", {}, None),
                     RuntimeError("HTTP 429 :: Too Many Requests"),
@@ -102,13 +112,15 @@ class GdeltTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             gen.read_limited(BytesIO(b"abcd"), 3)
 
-    def test_incomplete_or_duplicate_series_carries_prior(self):
+    def test_insufficient_or_duplicate_series_carries_prior(self):
         points = daily()
+        too_sparse = [p for i, p in enumerate(points) if i % 5 != 3 and i != 1]
+        self.assertEqual(len(too_sparse), 71)
         for label, rows in {
             "empty": [],
             "missing start": points[1:],
             "missing end": points[:-1],
-            "gap": points[:30] + points[31:],
+            "below 80 percent": too_sparse,
             "duplicate": points[:30] + points[29:],
             "duplicate hides gap": points[:30] + points[29:30] + points[31:],
             "partial day hides gap": points[1:] + [point(END, 4.0)],
@@ -150,7 +162,7 @@ class GdeltTests(unittest.TestCase):
             self.assertEqual(snapshot["asOf"], args.date.isoformat())
             self.assertEqual(reading["method"], "stale")
             self.assertEqual(reading["currentValue"], 40.0)
-            self.assertEqual(reading["asOf"], END.isoformat())
+            self.assertEqual(reading["asOf"], (END - dt.timedelta(days=1)).isoformat())
             self.assertEqual(reading["history"][-1], {"date": args.date.isoformat(), "value": 40.0})
             prior = snapshot
 
