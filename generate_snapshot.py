@@ -24,11 +24,13 @@ import argparse
 import datetime as dt
 import json
 import os
+import random
 import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from email.utils import parsedate_to_datetime
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -61,20 +63,30 @@ def sigmoid_probability(score, p):
     return round(sig * p["span"] + p["floor"], 4)
 
 
+def source_error(error):
+    """Public job logs must not contain URLs, query keys, or upstream bodies."""
+    if isinstance(error, urllib.error.HTTPError):
+        return f"HTTP {error.code}"
+    return type(error).__name__
+
+
+def read_limited(response, limit=8_000_000):
+    raw = response.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError("source response too large")
+    return raw.decode("utf-8")
+
+
 def http_get_json(url, params, timeout=90):
     q = urllib.parse.urlencode(params)
-    full = f"{url}?{q}"
-    req = urllib.request.Request(full, headers={"User-Agent": "FracturedUS-pipeline/1.0"})
+    req = urllib.request.Request(f"{url}?{q}", headers={"User-Agent": "FracturedUS-pipeline/1.0"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        body = ""
-        try:
-            body = e.read().decode("utf-8", "replace")[:300]
-        except Exception:
-            pass
-        raise RuntimeError(f"HTTP {e.code} :: {body}") from None
+            return json.loads(read_limited(resp))
+    except urllib.error.HTTPError as error:
+        # Keep HTTP status and Retry-After, never print the response body.
+        error.close()
+        raise
 
 
 def weekly_dates(end_date, weeks):
@@ -113,7 +125,7 @@ def economy_value(fcfg, mock, api_key, end_date):
         try:
             raw = s["mock"] if mock else fred_latest(fcfg, s["id"], api_key, end_date)
         except Exception as e:
-            print(f"  WARN: FRED {s['id']} failed ({e}); skipping this indicator")
+            print(f"  WARN: FRED {s['id']} failed ({source_error(e)}); skipping this indicator")
             continue
         v = normalize(raw, s["normalize"]["lo"], s["normalize"]["hi"], s.get("invert", False))
         if not mock:
@@ -151,7 +163,7 @@ def fred_backfill(fcfg, api_key, dates):
             out.append(round(sum(v * w for v, w in parts) / sum(w for _, w in parts), 1))
         return out
     except Exception as e:
-        print(f"  (FRED backfill failed: {e}; using ramp)")
+        print(f"  (FRED backfill failed: {source_error(e)})")
         return None
 
 
@@ -165,9 +177,45 @@ def gdelt_date(s):
         return None
 
 
-def gdelt_series(gcfg, start_date, end_date):
-    """Raw [(date, intensity)] from GDELT's volume-intensity timeline.
-    GDELT rate-limits to one request / 5s, so retry once after a pause on 429."""
+def gdelt_retry_after(error):
+    """Retry-After can be a number of seconds or an HTTP date."""
+    value = (getattr(error, "headers", None) or {}).get("Retry-After", "")
+    if value.isdigit():
+        return int(value)
+    try:
+        until = parsedate_to_datetime(value)
+        return max(0, int(until.timestamp() - time.time()) + 1)
+    except (ValueError, TypeError, OverflowError, OSError):
+        return 0
+
+
+def gdelt_days(data, start, end):
+    """One volume percentage per complete UTC day, start inclusive and end exclusive."""
+    timeline = data.get("timeline") if isinstance(data, dict) else None
+    if not isinstance(timeline, list) or len(timeline) != 1:
+        raise ValueError("expected one GDELT timeline")
+    days = {}
+    for point in timeline[0]["data"]:
+        stamp = point.get("date")
+        date = gdelt_date(stamp)
+        if date is None or stamp != date.strftime("%Y%m%dT000000Z"):
+            raise ValueError("invalid daily GDELT timestamp")
+        if date == end:  # Some responses include the trailing midnight bucket.
+            continue
+        if not start <= date < end or date in days:
+            raise ValueError("unexpected or duplicate GDELT date")
+        value = point.get("value")
+        if type(value) not in (float, int) or not 0 <= value <= 100:
+            raise ValueError(f"invalid GDELT percentage on {date}")
+        days[date] = value
+    expected = (end - start).days
+    if len(days) != expected:
+        raise ValueError(f"incomplete GDELT response: {len(days)} of {expected} days")
+    return sorted(days.items())
+
+
+def gdelt_series(gcfg, start_date, end_date, *, daily=False):
+    """Fetch the weekly window or a historical backfill chunk."""
     params = {
         "query": gcfg["query"],
         "mode": gcfg.get("mode", "timelinevol"),
@@ -175,22 +223,24 @@ def gdelt_series(gcfg, start_date, end_date):
         "startdatetime": start_date.strftime("%Y%m%d000000"),
         "enddatetime": end_date.strftime("%Y%m%d000000"),
     }
-    data = None
-    for attempt in range(6):
+    # Six attempts over five minutes often exhausted the entire budget in
+    # one throttle period. Space weekly requests over a longer interval.
+    delays = (30, 60, 120, 240, 300, 300, 300, 300) if daily else (20, 40, 60, 80, 100)
+    for attempt in range(len(delays) + 1):
         try:
             data = http_get_json(gcfg["endpoint"], params)
+            if daily:
+                return gdelt_days(data, start_date, end_date)
             break
-        except Exception as e:
-            # A throttled GDELT request usually manifests as a TIMEOUT, not as a
-            # 429. Retrying only on the literal "429" meant the common case fell
-            # straight through to `raise`, and the caller silently substituted a
-            # synthetic ramp. Back off on anything.
-            if attempt < 5:
-                wait = 20 * (attempt + 1)
-                print(f"  GDELT retry {attempt + 1}/6 in {wait}s ({type(e).__name__}: {str(e)[:70]})")
-                time.sleep(wait)
-            else:
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as error:
+            if attempt == len(delays):
                 raise
+            wait = max(gdelt_retry_after(error), delays[attempt] + random.randint(0, 15))
+            if wait > 900:
+                raise  # Do not retry early or stall the rest of the publisher.
+            print(f"  GDELT retry {attempt+1}/{len(delays)} in {wait}s "
+                  f"({source_error(error)})", flush=True)
+            time.sleep(wait)
     out = []
     for series in data.get("timeline", []):
         for p in series.get("data", []):
@@ -210,18 +260,19 @@ def violence_value(gcfg, mock, end_date, fallback=None):
     if mock:
         return normalize(gcfg["mockIntensity"], lo, hi), True
     try:
-        series = gdelt_series(gcfg, end_date - dt.timedelta(days=gcfg["windowDays"]), end_date)
+        start = end_date - dt.timedelta(days=gcfg["windowDays"])
+        series = gdelt_series(gcfg, start, end_date, daily=True)
         vals = [v for _, v in series]
         if not vals:
             raise ValueError("empty GDELT series")
         intensity = sum(vals) / len(vals)
-        print(f"  GDELT avg intensity over {gcfg['windowDays']}d = {intensity:.4f}"
-              f"  (tune gdelt.normalize lo/hi around this)")
+        print(f"  GDELT avg intensity over {len(vals)}d = {intensity:.4f} "
+              f"({series[0][0]} through {series[-1][0]})")
         return normalize(intensity, lo, hi), True
     except Exception as e:
-        print(f"  WARN: GDELT current fetch failed ({e})")
+        print(f"  WARN: GDELT current fetch failed ({source_error(e)})")
         if fallback is not None:
-            print(f"  carrying forward prior violence value {fallback}")
+            print(f"::warning::GDELT unavailable, carrying forward prior violence value {fallback}")
             return float(fallback), False
         sys.exit("  violence has no prior value to carry forward — refusing to publish "
                  "a midpoint placeholder as a GDELT measurement.")
@@ -261,7 +312,7 @@ def gdelt_backfill(gcfg, dates):
             out.append(normalize(intensity, gcfg["normalize"]["lo"], gcfg["normalize"]["hi"]))
         return out
     except Exception as e:
-        print(f"  (GDELT backfill failed: {e}; using ramp)")
+        print(f"  (GDELT backfill failed: {source_error(e)})")
         return None
 
 
@@ -283,7 +334,7 @@ def _voteview_distances(vcfg):
     req = urllib.request.Request(vcfg["endpoint"],
                                  headers={"User-Agent": "FracturedUS-pipeline/1.0"})
     with urllib.request.urlopen(req, timeout=90) as resp:
-        text = resp.read().decode("utf-8")
+        text = read_limited(resp)
     medians = {}
     for row in csv.DictReader(io.StringIO(text)):
         if row.get("chamber") != vcfg.get("chamber", "House"):
@@ -318,7 +369,7 @@ def polarization_value(vcfg, mock, end_date, fallback=None):
             congress -= 1          # newest Congress present at or before this date
         return normalize(dist[congress], n["lo"], n["hi"]), True
     except Exception as e:
-        print(f"  WARN: polarization failed ({e})")
+        print(f"  WARN: polarization failed ({source_error(e)})")
         if fallback is not None:
             print(f"  carrying forward prior polarization value {fallback}")
             return float(fallback), False
@@ -331,7 +382,7 @@ def polarization_backfill(vcfg, dates):
     try:
         dist = _voteview_distances(vcfg)
     except Exception as e:
-        print(f"  (polarization backfill failed: {e})")
+        print(f"  (polarization backfill failed: {source_error(e)})")
         return None
     out = []
     for d in dates:
@@ -405,7 +456,7 @@ def build_snapshot(config, curated, prior, args):
         observed["economy"] = True
     except Exception as e:
         pv = prior_val("economy")
-        print(f"  WARN: economy failed ({e}); carrying forward {pv}")
+        print(f"  WARN: economy failed ({source_error(e)}); carrying forward {pv}")
         if pv is None:
             sys.exit("  economy has no prior value to carry forward — refusing to "
                      "publish a placeholder as a Federal Reserve measurement.")
@@ -489,6 +540,10 @@ def build_snapshot(config, curated, prior, args):
         else:  # gdelt
             meta = {"asOf": end_date.isoformat(), "sourceURL": config["gdelt"]["sourceURL"],
                     "sourceLabel": config["gdelt"]["sourceLabel"], "events": []}
+        if fid == "violence" and not observed[fid]:
+            # The history records this week's publication, but a carried
+            # observation keeps its original source date across repeated outages.
+            meta["asOf"] = prior_factors[fid]["asOf"]
         hist = factor_hist[fid]
         vals = [p["value"] for p in hist]
         # For a curated factor the published means come from the source. Taking
